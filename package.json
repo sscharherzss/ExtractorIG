@@ -14,7 +14,8 @@
     "react-native": "0.74.1",
     "react-native-blob-util": "^0.19.9",
     "react-native-encrypted-storage": "^4.0.3",
-    "react-native-webview": "^13.8.6"
+    "react-native-webview": "^13.8.6",
+    "@react-native-cookies/cookies": "^6.2.1"
   },
   "devDependencies": {
     "@babel/core": "^7.20.0",

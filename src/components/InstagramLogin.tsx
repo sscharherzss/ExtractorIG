@@ -1,45 +1,101 @@
 import React, { useRef } from 'react';
 import { StyleSheet, View, ActivityIndicator } from 'react-native';
 import { WebView, WebViewNavigation } from 'react-native-webview';
+import CookieManager from '@react-native-cookies/cookies';
 
 interface InstagramLoginProps {
   onSessionCaptured: (cookies: string) => void;
 }
 
+const injectedJavaScript = `
+(function() {
+  function sendNavigationEvent() {
+    try {
+      window.ReactNativeWebView.postMessage(JSON.stringify({ type: 'navigation', href: window.location.href }));
+    } catch (e) {
+      // Ignorar errores de posteo
+    }
+  }
+
+  function wrapHistoryMethod(method) {
+    const original = window.history[method];
+    return function() {
+      const result = original.apply(this, arguments);
+      sendNavigationEvent();
+      return result;
+    };
+  }
+
+  window.history.pushState = wrapHistoryMethod('pushState');
+  window.history.replaceState = wrapHistoryMethod('replaceState');
+  window.addEventListener('popstate', sendNavigationEvent);
+  document.addEventListener('visibilitychange', sendNavigationEvent);
+  window.addEventListener('focus', sendNavigationEvent);
+  sendNavigationEvent();
+})();
+true;
+`;
+
 export const InstagramLogin: React.FC<InstagramLoginProps> = ({ onSessionCaptured }) => {
   const webViewRef = useRef<WebView>(null);
 
-  // Código JS que se ejecuta dentro de la página web para leer las cookies
-  // y enviarlas de vuelta a React Native mediante window.ReactNativeWebView.postMessage
-  const jsToInject = `
-    (function() {
-      // Intentar enviar las cookies cada vez que cambie algo en el DOM o tras el login
-      if (document.cookie && document.cookie.includes('sessionid')) {
-        window.ReactNativeWebView.postMessage(document.cookie);
-      }
-    })();
-    true; // Requerido por la propiedad injectedJavaScript
-  `;
+  const checkSessionCookie = async () => {
+    try {
+      const urlsToCheck = ['https://www.instagram.com', 'https://instagram.com'];
+      for (const url of urlsToCheck) {
+        const cookies = await CookieManager.get(url);
+        const sessionCookie = cookies?.sessionid?.value;
 
-  const handleNavigationStateChange = (navState: WebViewNavigation) => {
-    // Monitoreamos la URL. Si el usuario llega al feed o a páginas internas,
-    // significa que el inicio de sesión fue exitoso.
-    if (
-      navState.url.includes('instagram.com/feed/') || 
-      navState.url.includes('instagram.com/accounts/') ||
-      navState.url === 'https://www.instagram.com/'
-    ) {
-      // Forzamos la ejecución del script para extraer las cookies actuales
-      webViewRef.current?.injectJavaScript(jsToInject);
+        if (sessionCookie) {
+          onSessionCaptured(`sessionid=${sessionCookie}`);
+          return;
+        }
+      }
+
+      const allCookies = await CookieManager.getAll();
+      const sessionValue = Object.values(allCookies).find(
+        (cookie: any) => cookie.name === 'sessionid'
+      )?.value;
+
+      if (sessionValue) {
+        onSessionCaptured(`sessionid=${sessionValue}`);
+      }
+    } catch (error) {
+      console.warn('[InstagramLogin] Error leyendo cookies:', error);
     }
   };
 
   const handleMessage = (event: any) => {
-    const cookies = event.nativeEvent.data;
+    const data = event.nativeEvent.data;
 
-    // Verificamos que la cookie crítica 'sessionid' esté presente antes de guardarla
-    if (cookies && cookies.includes('sessionid')) {
-      onSessionCaptured(cookies);
+    if (typeof data !== 'string') {
+      return;
+    }
+
+    try {
+      const parsed = JSON.parse(data);
+      if (parsed?.type === 'navigation') {
+        checkSessionCookie();
+      }
+    } catch {
+      if (data.includes('sessionid')) {
+        onSessionCaptured(data);
+      }
+    }
+  };
+
+  const handleNavigationStateChange = (navState: WebViewNavigation) => {
+    const url = navState.url.toLowerCase();
+    const isInstagramHost = url.includes('instagram.com');
+    const isLoggedInPath =
+      url.includes('instagram.com/feed') ||
+      url === 'https://www.instagram.com/' ||
+      url.includes('instagram.com/accounts/onetap/') ||
+      url.includes('instagram.com/direct/inbox') ||
+      url.includes('instagram.com/stories');
+
+    if (isInstagramHost && (isLoggedInPath || !url.includes('/accounts/login'))) {
+      checkSessionCookie();
     }
   };
 
@@ -56,7 +112,7 @@ export const InstagramLogin: React.FC<InstagramLoginProps> = ({ onSessionCapture
         renderLoading={() => (
           <ActivityIndicator size="large" color="#E1306C" style={styles.loader} />
         )}
-        injectedJavaScript={jsToInject}
+        injectedJavaScript={injectedJavaScript}
         onNavigationStateChange={handleNavigationStateChange}
         onMessage={handleMessage}
       />
